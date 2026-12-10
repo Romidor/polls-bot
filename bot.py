@@ -12,7 +12,6 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from vk_token_manager import VKTokenManager
-
 import config
 
 _cached_token = None
@@ -24,7 +23,6 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# bot.py (фрагмент в начале, после import config)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("DATA_DIR", BASE_DIR)
 
@@ -34,12 +32,39 @@ SENT_FILE     = os.path.join(DATA_DIR, "sent_polls.json")
 CHAT_FILE     = os.path.join(DATA_DIR, "chat.json")
 TOKENS_FILE   = os.path.join(DATA_DIR, "vk_tokens.json")
 
-token_manager = VKTokenManager(TOKENS_FILE)
+# Инициализируем менеджер токенов с параметрами из config.py
+token_manager = VKTokenManager(
+    token_file=TOKENS_FILE,
+    client_id=config.VK_CLIENT_ID,
+    redirect_uri=config.VK_REDIRECT_URI,
+    scope=getattr(config, "VK_SCOPE", "wall groups"),
+    admin_secret=getattr(config, "AUTH_ADMIN_SECRET", ""),
+)
 
 vk_session = vk_api.VkApi(token=config.TOKEN)
 vk = vk_session.get_api()
 longpoll = VkBotLongPoll(vk_session, config.GROUP_ID)
 scheduler = BackgroundScheduler(timezone=ZoneInfo(config.TIMEZONE))
+
+
+# Класс-обёртка для принудительной отправки запросов на api.vk.ru
+class VkRuApi(vk_api.VkApi):
+    def method(self, method, values=None, raw=False):
+        values = values.copy() if values else {}
+        if "v" not in values:
+            values["v"] = self.api_version
+        if self.token:
+            values["access_token"] = self.token["access_token"]
+
+        response = self.http.post(
+            f"https://vk.ru{method}",
+            values,
+        )
+        res = response.json()
+        if "error" in res:
+            raise vk_api.ApiError(self, method, values, raw, res["error"])
+        return res if raw else res["response"]
+
 
 # Сессия пользователя — ТОЛЬКО для polls.create
 def get_user_vk():
@@ -47,15 +72,15 @@ def get_user_vk():
 
     current_token = token_manager.get_token()
 
-    # Пересоздаём сессию vk_api только если токен обновился
+    # Пересоздаём сессию только если токен обновился
     if current_token != _cached_token or _cached_vk_api is None:
-        session = vk_api.VkApi(token=current_token, api_version="5.199")
-        # Переводим запросы vk_api на актуальный домен .ru
+        session = VkRuApi(token=current_token, api_version="5.199")
         session.http.headers.update({"User-Agent": "Mozilla/5.0"})
         _cached_token = current_token
         _cached_vk_api = session.get_api()
 
     return _cached_vk_api
+
 
 # ---------- дни недели ----------
 RU_DAYS = [
@@ -69,15 +94,15 @@ EN_DAYS = [
 RU_TO_EN = dict(zip(RU_DAYS, EN_DAYS))
 EN_TO_RU = dict(zip(EN_DAYS, RU_DAYS))
 
+
 def normalize_day(day: str):
-    """Возвращает русское название дня недели или None, если день не распознан.
-    Принимает русские и английские формы (регистр не важен)."""
     d = (day or "").strip().lower()
     if d in RU_TO_EN:
         return d
     if d in EN_TO_RU:
         return EN_TO_RU[d]
     return None
+
 
 # ---------- JSON-хелперы ----------
 def load_json(path, default):
@@ -86,6 +111,7 @@ def load_json(path, default):
     with open(path, "r", encoding="utf-8") as f:
         return json.load(f)
 
+
 def save_json(path, data):
     parent = os.path.dirname(path)
     if parent:
@@ -93,32 +119,41 @@ def save_json(path, data):
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
 
+
 # ---------- целевой чат ----------
 def load_target_peer_id():
     data = load_json(CHAT_FILE, {})
     return data.get("peer_id")
 
+
 def save_target_peer_id(peer_id: int):
     save_json(CHAT_FILE, {"peer_id": peer_id})
+
 
 # ---------- расписание ----------
 def load_schedule():
     return load_json(SCHEDULE_FILE, [])
 
+
 def save_schedule(schedule):
     save_json(SCHEDULE_FILE, schedule)
+
 
 def load_cancellations():
     return set(load_json(CANCEL_FILE, []))
 
+
 def save_cancellations(cancellations):
     save_json(CANCEL_FILE, list(cancellations))
+
 
 def load_sent_polls():
     return load_json(SENT_FILE, {})
 
+
 def save_sent_polls(sent):
     save_json(SENT_FILE, sent)
+
 
 # ---------- создание опроса ----------
 def create_poll(lesson_type, lesson_time, date_str):
@@ -132,7 +167,6 @@ def create_poll(lesson_type, lesson_time, date_str):
         {"text": "Иду"},
         {"text": "Не иду"},
     ]
-    new_token = token_manager.get_token()
     try:
         response = get_user_vk().polls.create(
             owner_id=-config.GROUP_ID,
@@ -142,9 +176,8 @@ def create_poll(lesson_type, lesson_time, date_str):
             is_multiple=0,
         )
         poll_id = response["id"]
-        # Вложение: poll-{GROUP_ID}_{poll_id}
         attachment = f"poll-{config.GROUP_ID}_{poll_id}"
-        vk.messages.send(          # отправляем уже от имени сообщества
+        vk.messages.send(
             peer_id=peer_id,
             message=f"📊 Опрос: {question}",
             attachment=attachment,
@@ -166,6 +199,7 @@ def create_poll(lesson_type, lesson_time, date_str):
         except Exception as send_err:
             logger.exception(f"Не удалось отправить резервное сообщение: {send_err}")
         return False
+
 
 # ---------- планировщик ----------
 def schedule_lesson(lesson):
@@ -218,6 +252,7 @@ def schedule_lesson(lesson):
     )
     logger.info(f"Запланировано: {job_id} (опрос в {poll_hour:02d}:{poll_minute:02d})")
 
+
 def reschedule_all():
     for job in scheduler.get_jobs():
         job.remove()
@@ -226,8 +261,13 @@ def reschedule_all():
         schedule_lesson(lesson)
     logger.info(f"Перепланировано {len(schedule)} занятий.")
 
+
 # ---------- восстановление пропущенных опросов ----------
 def recover_missed_polls():
+    if not os.path.exists(TOKENS_FILE):
+        logger.warning("Файл токенов ещё не создан. Пропускаем восстановление опросов до авторизации.")
+        return
+
     if load_target_peer_id() is None:
         logger.warning("Нет зарегистрированного чата. Пропускаем восстановление опросов.")
         return
@@ -242,7 +282,6 @@ def recover_missed_polls():
         logger.info(f"Сегодня {today} есть отмены, пропускаем восстановление.")
         return
 
-    # сегодняшний день недели на русском
     today_ru = RU_DAYS[now.weekday()]
 
     for lesson in schedule:
@@ -261,19 +300,19 @@ def recover_missed_polls():
                 sent.setdefault(today, []).append(lesson["type"])
                 save_sent_polls(sent)
 
+
 # ---------- обработка команд ----------
 def handle_command(event):
     text = event.message.text.strip()
     if not text.startswith("/"):
         return
 
-    parts = text.split(maxsplit=3)  # тип занятия может содержать пробел
+    parts = text.split(maxsplit=3)
     cmd = parts[0][1:].lower()
 
     peer_id = event.message.peer_id
     is_group_chat = peer_id >= 2_000_000_000
 
-    # ---- /register ----
     if cmd == "register":
         if not is_group_chat:
             vk.messages.send(
@@ -290,8 +329,6 @@ def handle_command(event):
             random_id=0,
         )
         return
-
-    # ---- /list ----
     if cmd == "list":
         schedule = load_schedule()
         if not schedule:
@@ -310,8 +347,6 @@ def handle_command(event):
         )
         vk.messages.send(peer_id=peer_id, message="\n".join(lines), random_id=0)
         return
-
-    # ---- остальные команды требуют регистрации ----
     if load_target_peer_id() is None:
         vk.messages.send(
             peer_id=peer_id,
@@ -319,11 +354,8 @@ def handle_command(event):
             random_id=0,
         )
         return
-
     schedule = load_schedule()
-
     if cmd == "add":
-        # /add <день_недели> <время> <тип_занятия>
         if len(parts) < 4:
             vk.messages.send(
                 peer_id=peer_id,
@@ -497,21 +529,24 @@ def handle_command(event):
         )
 
 # ---------- основной цикл ----------
-def main():
-    recover_missed_polls()
 
+def main():
+    # Запускаем веб-сервер авторизации в фоне
+    token_manager.start_auth_server(
+        host="0.0.0.0",
+        port=getattr(config, "AUTH_SERVER_PORT", 8080),
+    )
+    recover_missed_polls()
     schedule = load_schedule()
     for lesson in schedule:
         schedule_lesson(lesson)
-
     scheduler.start()
     logger.info("Планировщик запущен.")
-
     logger.info("Бот запущен. Ожидание сообщений…")
     for event in longpoll.listen():
         if event.type == VkBotEventType.MESSAGE_NEW:
-            logger.info(f"Получено сообщение: peer_id={event.message.peer_id}, "f"text={event.message.text!r}")
+            logger.info(f"Получено сообщение: peer_id={event.message.peer_id}, text={event.message.text!r}")
             handle_command(event)
 
-if __name__ == "__main__":
+if name == "main":
     main()

@@ -1,111 +1,150 @@
+import base64
+import hashlib
 import json
+import logging
 import os
 import secrets
 import threading
 import time
+from urllib.parse import urlencode
+
 import requests
+from flask import Flask, redirect, request
 
+logger = logging.getLogger(__name__)
 
-VK_AUTH_URL = os.environ.get("VK_AUTH_URL", "https://id.vk.ru/oauth2/auth")
 
 class VKTokenManager:
+    def __init__(self, token_file: str, client_id: str, redirect_uri: str, scope: str = "wall groups", admin_secret: str = ""):
+        self.token_file = token_file
+        self.client_id = str(client_id)
+        self.redirect_uri = redirect_uri
+        self.scope = scope
+        self.admin_secret = admin_secret
+        self._lock = threading.Lock()
+        self._pkce_store = {}
 
-    def __init__(self, tokens_file="/app/data/vk_tokens.json"):
-        self.tokens_file = tokens_file
-        self.lock = threading.Lock()
-        self.data = self._load_or_init_tokens()
+    def _generate_pkce(self):
+        verifier = base64.urlsafe_b64encode(secrets.token_bytes(32)).rstrip(b"=").decode("utf-8")
+        digest = hashlib.sha256(verifier.encode("utf-8")).digest()
+        challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("utf-8")
+        return verifier, challenge
 
-    def _save_tokens(self):
-        os.makedirs(os.path.dirname(self.tokens_file), exist_ok=True)
-        tmp_file = f"{self.tokens_file}.tmp"
-        with open(tmp_file, "w", encoding="utf-8") as f:
-            json.dump(self.data, f, ensure_ascii=False, indent=4)
-        os.replace(tmp_file, self.tokens_file)
+    def _save_tokens(self, data: dict, device_id: str):
+        parent = os.path.dirname(self.token_file)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
 
-    def _load_or_init_tokens(self):
-        # 1. Если файл с токенами уже создан и не пуст — работаем с ним
-        if (
-            os.path.exists(self.tokens_file)
-            and os.path.getsize(self.tokens_file) > 0
-        ):
-            with open(self.tokens_file, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if "expires_at" not in data:
-                data["expires_at"] = 0
-            return data
-
-        # 2. Если файла ещё нет — пробуем обменять одноразовый code из ENV прямо с IP сервера
-        auth_code = os.getenv("VK_AUTH_CODE", "").strip()
-        verifier = os.getenv("VK_CODE_VERIFIER", "").strip()
-        device_id = os.getenv("VK_DEVICE_ID", "").strip()
-        client_id = os.getenv("VK_CLIENT_ID", "").strip()
-
-        if not all([auth_code, verifier, device_id, client_id]):
-            raise RuntimeError(
-                f"Файл {self.tokens_file} не найден, и не заданы ENV для"
-                " первичного обмена (VK_AUTH_CODE, VK_CODE_VERIFIER,"
-                " VK_DEVICE_ID, VK_CLIENT_ID)."
-            )
-
-        print(
-            "[VKTokenManager] Обмениваю одноразовый VK_AUTH_CODE на токены с IP"
-            " сервера..."
-        )
-        resp = requests.post(
-            VK_AUTH_URL,
-            data={
-                "grant_type": "authorization_code",
-                "code": auth_code,
-                "code_verifier": verifier,
-                "client_id": client_id,
-                "device_id": device_id,
-                "redirect_uri": "https://vk.ru",
-                "state": secrets.token_urlsafe(32),
-            },
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-            timeout=15,
-        )
-        tokens = resp.json()
-        if "access_token" not in tokens:
-            raise RuntimeError(f"Ошибка обмена VK_AUTH_CODE: {tokens}")
-
-        tokens["device_id"] = device_id
-        tokens["client_id"] = client_id
-        tokens["expires_at"] = time.time() + int(tokens.get("expires_in", 3600))
-
-        self.data = tokens
-        self._save_tokens()
-        print("[VKTokenManager] Токены успешно привязаны к IP сервера и сохранены!")
-        return self.data
-
-    def refresh(self):
-        url = VK_AUTH_URL
         payload = {
-            "grant_type": "refresh_token",
-            "refresh_token": self.data["refresh_token"],
-            "client_id": self.data["client_id"],
-            "device_id": self.data["device_id"],
-            "state": secrets.token_urlsafe(32),
+            "access_token": data["access_token"],
+            "refresh_token": data["refresh_token"],
+            "device_id": device_id,
+            "expires_at": time.time() + data.get("expires_in", 3600) - 300,  # запас 5 минут
         }
-        response = requests.post(
-            url,
-            data=payload,
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-            timeout=15,
-        )
-        result = response.json()
-        if "access_token" not in result:
-            raise RuntimeError(f"Ошибка обновления токена VK ID: {result}")
-
-        expires_in = int(result.get("expires_in", 3600))
-        self.data["access_token"] = result["access_token"]
-        self.data["refresh_token"] = result["refresh_token"]
-        self.data["expires_at"] = time.time() + expires_in
-        self._save_tokens()
-        print("[VKTokenManager] Токен успешно обновлён.")
+        with open(self.token_file, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        logger.info("Токены VK ID успешно сохранены в %s", self.token_file)
 
     def get_token(self) -> str:
-        with self.lock:
-            if time.time() >= (self.data.get("expires_at", 0) - 300):
-                self.refresh()
-            return self.data["access_token"]
+        """Возвращает актуальный access_token, при необходимости обновляя его."""
+        with self._lock:
+            if not os.path.exists(self.token_file):
+                raise RuntimeError(
+                    f"Файл токенов {self.token_file} не найден. "
+                    f"Пройдите первичную авторизацию через браузер (/login)."
+                )
+
+            with open(self.token_file, "r", encoding="utf-8") as f:
+                tokens = json.load(f)
+
+            if time.time() < tokens.get("expires_at", 0):
+                return tokens["access_token"]
+
+            logger.info("Срок действия access_token истекает. Обновляем через refresh_token...")
+            resp = requests.post(
+                "https://vk.ru",
+                data={
+                    "grant_type": "refresh_token",
+                    "refresh_token": tokens["refresh_token"],
+                    "client_id": self.client_id,
+                    "device_id": tokens["device_id"],
+                    "state": secrets.token_urlsafe(16),
+                },
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                timeout=15,
+            )
+            new_data = resp.json()
+
+            if "access_token" not in new_data:
+                raise RuntimeError(f"Ошибка обновления токена VK ID: {new_data}")
+
+            self._save_tokens(new_data, tokens["device_id"])
+            return new_data["access_token"]
+
+    def start_auth_server(self, host: str = "0.0.0.0", port: int = 8080):
+        """Запускает Flask-сервер в фоновом потоке для приёма редиректа VK ID."""
+        app = Flask(__name__)
+        # Отключаем лишний спам логов от werkzeug в консоль бота
+        logging.getLogger("werkzeug").setLevel(logging.WARNING)
+
+        @app.route("/login")
+        def login():
+            if self.admin_secret and request.args.get("secret") != self.admin_secret:
+                return "Доступ запрещён: неверный secret", 403
+
+            verifier, challenge = self._generate_pkce()
+            state = secrets.token_urlsafe(16)
+            self._pkce_store[state] = verifier
+
+            params = {
+                "response_type": "code",
+                "client_id": self.client_id,
+                "redirect_uri": self.redirect_uri,
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "state": state,
+                "scope": self.scope,
+            }
+            return redirect(f"https://vk.ru?{urlencode(params)}")
+
+        @app.route("/vk_callback")
+        def callback():
+            code = request.args.get("code")
+            device_id = request.args.get("device_id")
+            state = request.args.get("state")
+
+            verifier = self._pkce_store.pop(state, None)
+            if not verifier or not code or not device_id:
+                return "Ошибка авторизации: неверный state или отсутствуют параметры VK ID", 400
+
+            resp = requests.post(
+                "https://vk.ru",
+                data={
+                    "grant_type": "authorization_code",
+                    "code": code,
+                    "code_verifier": verifier,
+                    "client_id": self.client_id,
+                    "device_id": device_id,
+                    "redirect_uri": self.redirect_uri,
+                    "state": state,
+                },
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                timeout=15,
+            )
+            data = resp.json()
+
+            if "access_token" not in data:
+                logger.error("Ошибка обмена кода на токен: %s", data)
+                return f"Ошибка VK ID: {data}", 400
+
+            with self._lock:
+                self._save_tokens(data, device_id)
+
+            return "✅ Токены успешно получены с IP сервера и сохранены! Вкладку можно закрыть."
+
+        thread = threading.Thread(
+            target=lambda: app.run(host=host, port=port, debug=False, use_reloader=False),
+            daemon=True,
+        )
+        thread.start()
+        logger.info("Веб-сервер авторизации VK ID запущен на %s:%s", host, port)
