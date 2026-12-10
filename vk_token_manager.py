@@ -39,7 +39,7 @@ class VKTokenManager:
         payload = {
             "access_token": data["access_token"],
             "refresh_token": data["refresh_token"],
-            "service_token": self.service_token
+            "service_token": self.service_token,
             "device_id": device_id,
             "expires_at": time.time() + data.get("expires_in", 3600) - 300,  # запас 5 минут
         }
@@ -72,6 +72,7 @@ class VKTokenManager:
             }
             if self.service_token:
                 payload["service_token"] = self.service_token
+
             resp = requests.post(
                 "https://id.vk.ru/oauth2/auth",
                 data=payload,
