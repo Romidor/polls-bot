@@ -15,10 +15,11 @@ logger = logging.getLogger(__name__)
 
 
 class VKTokenManager:
-    def __init__(self, token_file: str, client_id: str, redirect_uri: str, scope: str = "wall groups", admin_secret: str = ""):
+    def __init__(self, token_file: str, client_id: str, redirect_uri: str, service_token: str = "", scope: str = "wall groups", admin_secret: str = ""):
         self.token_file = token_file
         self.client_id = str(client_id)
         self.redirect_uri = redirect_uri
+        self.service_token = service_token
         self.scope = scope
         self.admin_secret = admin_secret
         self._lock = threading.Lock()
@@ -38,6 +39,7 @@ class VKTokenManager:
         payload = {
             "access_token": data["access_token"],
             "refresh_token": data["refresh_token"],
+            "service_token": self.service_token
             "device_id": device_id,
             "expires_at": time.time() + data.get("expires_in", 3600) - 300,  # запас 5 минут
         }
@@ -61,15 +63,18 @@ class VKTokenManager:
                 return tokens["access_token"]
 
             logger.info("Срок действия access_token истекает. Обновляем через refresh_token...")
+            payload = {
+                "grant_type": "refresh_token",
+                "refresh_token": tokens["refresh_token"],
+                "client_id": self.client_id,
+                "device_id": tokens["device_id"],
+                "state": secrets.token_urlsafe(32),
+            }
+            if self.service_token:
+                payload["service_token"] = self.service_token
             resp = requests.post(
                 "https://id.vk.ru/oauth2/auth",
-                data={
-                    "grant_type": "refresh_token",
-                    "refresh_token": tokens["refresh_token"],
-                    "client_id": self.client_id,
-                    "device_id": tokens["device_id"],
-                    "state": secrets.token_urlsafe(32),
-                },
+                data=payload,
                 headers={"Content-Type": "application/x-www-form-urlencoded"},
                 timeout=15,
             )
@@ -117,17 +122,21 @@ class VKTokenManager:
             if not verifier or not code or not device_id:
                 return "Ошибка авторизации: неверный state или отсутствуют параметры VK ID", 400
 
+            payload = {
+                "grant_type": "authorization_code",
+                "code": code,
+                "code_verifier": verifier,
+                "client_id": self.client_id,
+                "device_id": device_id,
+                "redirect_uri": self.redirect_uri,
+                "state": state,
+            }
+            if self.service_token:
+                payload["service_token"] = self.service_token
+
             resp = requests.post(
                 "https://id.vk.ru/oauth2/auth",
-                data={
-                    "grant_type": "authorization_code",
-                    "code": code,
-                    "code_verifier": verifier,
-                    "client_id": self.client_id,
-                    "device_id": device_id,
-                    "redirect_uri": self.redirect_uri,
-                    "state": state,
-                },
+                data=payload,
                 headers={"Content-Type": "application/x-www-form-urlencoded"},
                 timeout=15,
             )

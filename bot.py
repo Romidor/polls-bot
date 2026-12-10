@@ -37,6 +37,7 @@ token_manager = VKTokenManager(
     token_file=TOKENS_FILE,
     client_id=config.VK_CLIENT_ID,
     redirect_uri=config.VK_REDIRECT_URI,
+    service_token=getattr(config, "VK_SERVICE_TOKEN", ""),
     scope=getattr(config, "VK_SCOPE", "wall groups"),
     admin_secret=getattr(config, "AUTH_ADMIN_SECRET", ""),
 )
