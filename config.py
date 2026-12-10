@@ -28,4 +28,4 @@ VK_REDIRECT_URI = "https://bot-1795340127-6419-samaraunisailingclub.bothost.tech
 VK_SCOPE = "wall groups"  # Права для создания опросов
 AUTH_SERVER_PORT = 3000  # Порт, который слушает бот (или проксируется через Nginx/хостинг)
 AUTH_ADMIN_SECRET = "nE_priDumal_parOl"  # Защита ссылки /login?secret=...
-VK_SERVICE_TOKEN=os.environ.get("VK_SERVICE_TOKEN", "123")
+VK_SERVICE_TOKEN=""
