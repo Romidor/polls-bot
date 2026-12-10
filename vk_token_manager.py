@@ -68,7 +68,7 @@ class VKTokenManager:
                     "refresh_token": tokens["refresh_token"],
                     "client_id": self.client_id,
                     "device_id": tokens["device_id"],
-                    "state": secrets.token_urlsafe(16),
+                    "state": secrets.token_urlsafe(32),
                 },
                 headers={"Content-Type": "application/x-www-form-urlencoded"},
                 timeout=15,
@@ -93,7 +93,7 @@ class VKTokenManager:
                 return "Доступ запрещён: неверный secret", 403
 
             verifier, challenge = self._generate_pkce()
-            state = secrets.token_urlsafe(16)
+            state = secrets.token_urlsafe(32)
             self._pkce_store[state] = verifier
 
             params = {
@@ -105,7 +105,7 @@ class VKTokenManager:
                 "state": state,
                 "scope": self.scope,
             }
-            return redirect(f"https://id.vk.ru/oauth2/auth?{urlencode(params)}")
+            return redirect(f"https://id.vk.ru/authorize?{urlencode(params)}")
 
         @app.route("/vk_callback")
         def callback():
