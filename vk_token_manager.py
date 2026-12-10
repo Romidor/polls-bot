@@ -62,7 +62,7 @@ class VKTokenManager:
 
             logger.info("Срок действия access_token истекает. Обновляем через refresh_token...")
             resp = requests.post(
-                "https://vk.ru",
+                "https://id.vk.ru/oauth2/auth",
                 data={
                     "grant_type": "refresh_token",
                     "refresh_token": tokens["refresh_token"],
@@ -105,7 +105,7 @@ class VKTokenManager:
                 "state": state,
                 "scope": self.scope,
             }
-            return redirect(f"https://vk.ru?{urlencode(params)}")
+            return redirect(f"https://id.vk.ru/oauth2/auth?{urlencode(params)}")
 
         @app.route("/vk_callback")
         def callback():
@@ -118,7 +118,7 @@ class VKTokenManager:
                 return "Ошибка авторизации: неверный state или отсутствуют параметры VK ID", 400
 
             resp = requests.post(
-                "https://vk.ru",
+                "https://id.vk.ru/oauth2/auth",
                 data={
                     "grant_type": "authorization_code",
                     "code": code,
