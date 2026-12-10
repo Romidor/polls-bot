@@ -548,5 +548,5 @@ def main():
             logger.info(f"Получено сообщение: peer_id={event.message.peer_id}, text={event.message.text!r}")
             handle_command(event)
 
-if name == "main":
+if __name__ == "__main__":
     main()
