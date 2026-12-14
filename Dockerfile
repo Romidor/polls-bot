@@ -48,7 +48,7 @@ RUN useradd --create-home --shell /bin/bash bot \
 WORKDIR /app
 
 # Код приложения
-COPY --chown=bot:bot bot.py config.py /app/
+COPY --chown=bot:bot bot.py config.py vk_token_manager.py /app/
 
 USER bot
 
