@@ -49,22 +49,22 @@ scheduler = BackgroundScheduler(timezone=ZoneInfo(config.TIMEZONE))
 
 
 # Класс-обёртка для принудительной отправки запросов на api.vk.ru
-class VkRuApi(vk_api.VkApi):
-    def method(self, method, values=None, raw=False):
-        values = values.copy() if values else {}
-        if "v" not in values:
-            values["v"] = self.api_version
-        if self.token:
-            values["access_token"] = self.token["access_token"]
-
-        response = self.http.post(
-            f"https://vk.ru{method}",
-            values,
-        )
-        res = response.json()
-        if "error" in res:
-            raise vk_api.ApiError(self, method, values, raw, res["error"])
-        return res if raw else res["response"]
+# class VkRuApi(vk_api.VkApi):
+#     def method(self, method, values=None, raw=False):
+#         values = values.copy() if values else {}
+#         if "v" not in values:
+#             values["v"] = self.api_version
+#         if self.token:
+#             values["access_token"] = self.token["access_token"]
+#
+#         response = self.http.post(
+#             f"https://vk.ru{method}",
+#             values,
+#         )
+#         res = response.json()
+#         if "error" in res:
+#             raise vk_api.ApiError(self, method, values, raw, res["error"])
+#         return res if raw else res["response"]
 
 
 # Сессия пользователя — ТОЛЬКО для polls.create
@@ -75,7 +75,7 @@ def get_user_vk():
 
     # Пересоздаём сессию только если токен обновился
     if current_token != _cached_token or _cached_vk_api is None:
-        session = VkRuApi(token=current_token, api_version="5.199")
+        session = vk_api.VkApi(token=current_token, api_version="5.199")
         session.http.headers.update({"User-Agent": "Mozilla/5.0"})
         _cached_token = current_token
         _cached_vk_api = session.get_api()
